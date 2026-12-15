@@ -45,7 +45,7 @@
   h2 { font-size: 21px; margin: 0 0 10px; }
   table { width: 100%; border-collapse: collapse; font-size: 18px; font-variant-numeric: tabular-nums; }
   th { text-align: left; color: var(--muted); font-weight: 500; padding: 6px 0; border-bottom: 1px solid var(--line); }
-  td { padding: 10px 0; border-bottom: 1px solid var(--line); }
+  td { padding: 10px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
   td.r, th.r { text-align: right; }
   svg { display: block; width: 100%; height: auto; }
   .updated { text-align: center; font-size: 17px; color: var(--muted); margin: 18px 0 4px; }
@@ -59,6 +59,12 @@
   label.keep input { width: 22px; height: 22px; }
   .err { color: var(--down); min-height: 1.5em; }
   .linkbtn { background: none; color: var(--muted); font-size: 16px; text-decoration: underline; padding: 8px; width: auto; font-weight: 400; }
+  .aud { font-size: 18px; color: var(--muted); margin: 2px 0 0; font-variant-numeric: tabular-nums; }
+  .cur { font-size: 16px; }
+  td .sub, .row .v .sub { display: block; font-weight: 400; font-size: 15px; color: var(--muted); }
+  td.d { white-space: nowrap; padding-right: 10px; vertical-align: top; }
+  td.r { vertical-align: top; white-space: nowrap; }
+  .row.tot { border-top: 1px solid var(--line); }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -81,10 +87,12 @@
     <div id="status" class="status info"><div class="dot"></div><span class="txt" id="statustext"></span></div>
 
     <div class="card">
-      <p class="label">Balance now</p>
+      <p class="label">Balance now <span class="cur">(US dollars)</span></p>
       <div class="big" id="balance"></div>
+      <p class="aud" id="balance_aud"></p>
       <p class="label" style="margin-top:16px">Profit so far</p>
       <div class="profit" id="profit"></div>
+      <p class="aud" id="profit_aud"></p>
       <p class="note" id="profitnote"></p>
     </div>
 
@@ -100,6 +108,14 @@
       <h2>Money put in and taken out</h2>
       <table id="deposits"><thead><tr><th>Date</th><th></th><th class="r">Amount</th></tr></thead><tbody></tbody></table>
       <p class="note">These are not profit. They are left out of the profit figures above.</p>
+    </div>
+
+    <div class="card" id="costs_card" hidden>
+      <h2>Running costs</h2>
+      <table id="costs"><thead><tr><th>Date</th><th>What</th><th class="r">Amount</th></tr></thead><tbody></tbody></table>
+      <div class="row tot"><span>Costs so far</span><span class="v" id="costs_total"></span></div>
+      <div class="row tot"><span>Profit after costs</span><span class="v" id="after_costs"></span></div>
+      <p class="note" id="costs_note"></p>
     </div>
 
     <p class="updated" id="updated"></p>
@@ -123,11 +139,19 @@ function usd(v, sign) {
   const p = sign ? (v > 0.004 ? "+" : v < -0.004 ? "−" : "") : (v < 0 ? "−" : "");
   return p + "$" + s;
 }
+function aud(v, rate, sign) {
+  if (!rate) return "";
+  const a = v * rate;
+  const s = Math.abs(a).toLocaleString("en-US", { minimumFractionDigits: 0, maximumFractionDigits: 0 });
+  const p = sign ? (a > 0.5 ? "+" : a < -0.5 ? "\u2212" : "") : (a < 0 ? "\u2212" : "");
+  return "about " + p + "A$" + s + " in Australian dollars";
+}
 function pct(v) {
   const dp = Math.abs(v) < 0.01 ? 2 : 1;
   const s = Math.abs(v * 100).toLocaleString("en-US", { minimumFractionDigits: dp, maximumFractionDigits: dp });
   return (v > 0.00005 ? "+" : v < -0.00005 ? "−" : "") + s + "%";
 }
+function esc(t) { return String(t).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]); }
 function when(ms, withTime, noYear) {
   const o = { timeZone: TZ, day: "numeric", month: "short" };
   if (!noYear) o.year = "numeric";
@@ -201,6 +225,8 @@ function render(d) {
   $("statustext").textContent = st.text || "";
 
   $("balance").textContent = usd(d.balance);
+  $("balance_aud").textContent = aud(d.balance, d.aud_per_usd);
+  $("profit_aud").textContent = aud(d.profit_usd, d.aud_per_usd, true);
   const p = d.profit_usd, cls = p >= 0 ? "up" : "down";
   $("profit").innerHTML = `<span class="${cls}">${usd(p, true)} &nbsp;(${pct(d.profit_pct)})</span>`;
   $("profitnote").textContent = d.profit_note || "";
@@ -221,6 +247,18 @@ function render(d) {
   tb.innerHTML = (d.deposits || []).length
     ? d.deposits.map((r) => `<tr><td>${when(r.ms)}</td><td>${r.usd >= 0 ? "Added" : "Taken out"}</td><td class="r">${usd(r.usd)}</td></tr>`).join("")
     : `<tr><td colspan="3" class="note">None since the start.</td></tr>`;
+
+  if (d.costs) {
+    $("costs_card").hidden = false;
+    const r = d.aud_per_usd, A = (v) => r ? `<span class="sub">${v < -0.5 / r ? "\u2212" : ""}A$${Math.round(Math.abs(v * r)).toLocaleString("en-US")}</span>` : "";
+    $("costs").querySelector("tbody").innerHTML = d.costs.map((c) =>
+      `<tr><td class="d">${when(Date.parse(c.date + "T12:00:00Z"), false, true)}</td><td>${esc(c.what)}${c.note ? `<span class="sub">${esc(c.note)}</span>` : ""}</td>` +
+      `<td class="r">${usd(c.usd)}${A(c.usd)}</td></tr>`).join("");
+    $("costs_total").innerHTML = usd(d.costs_total) + A(d.costs_total);
+    const ac = d.profit_after_costs, cl = ac >= 0 ? "up" : "";
+    $("after_costs").innerHTML = `<span class="${cl}">${usd(ac, true)}</span>` + A(ac);
+    $("costs_note").textContent = d.costs_note || "";
+  }
 
   const ageH = (Date.now() - d.updated_ms) / 3600e3;
   const u = $("updated");
